@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <!-- FENER web sayfası (Rol 1). web-yayinla.ps1 bunu Unity'nin varsayılan index.html'i yerine koyar. -->
+  <meta name="fener-sayfa" content="1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070d18">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>FENER DEV</title>
+  <link rel="icon" href="TemplateData/favicon.ico">
+  <style>
+    html, body { margin: 0; height: 100%; background: #070d18; overflow: hidden; overscroll-behavior: none; }
+    body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+    /* Çentik ve alt çubuk: oyun yalnızca güvenli alanda çizilir, kenarlar arka plan rengindedir. */
+    #sahne {
+      position: absolute; inset: 0; box-sizing: border-box;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      display: flex; align-items: center; justify-content: center;
+    }
+    #cerceve { position: relative; width: 100%; height: 100%; overflow: hidden; background: #080d26; }
+    #oyun { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+    /* Masaüstü ya da yatay telefon: ortada dikey bir çerçeve (oyunun varsayılan oranı 390:844). */
+    @media (min-aspect-ratio: 4/5) {
+      #cerceve { width: auto; height: calc(100% - 32px); aspect-ratio: 390 / 844; max-width: calc(100% - 32px); border-radius: 18px; box-shadow: 0 18px 60px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .06); }
+    }
+    /* Yalnızca gece rengi: açılış filmi aynı renkten başlar, geçiş görünmez. Yüzde, bekleme uzarsa (2 s) çıkar. */
+    #yukle { position: absolute; inset: 0; background: #080d26; transition: opacity .35s; }
+    #yuzde { position: absolute; left: 0; right: 0; bottom: 7.5%; text-align: center; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; color: #7f8db3; opacity: 0; transition: opacity .4s; }
+    #uyari { position: absolute; left: 12px; right: 12px; bottom: 12px; display: none; font: 14px/1.4 system-ui, sans-serif; color: #fff; }
+    #uyari div { padding: 10px 12px; border-radius: 8px; background: rgba(30, 40, 60, .92); margin-top: 6px; }
+    #uyari div.hata { background: #8a1f1f; }
+    /*DEV*/
+    #dev { position: absolute; bottom: 2px; right: 4px; text-align: right; font: 700 9px/1 system-ui, sans-serif; letter-spacing: .12em; }
+    #dev button { font: inherit; letter-spacing: inherit; border: 0; border-radius: 999px; padding: 3px 7px; background: rgba(194, 24, 91, .85); color: #fff; cursor: pointer; }
+    #dev .menu { display: none; position: absolute; bottom: 100%; right: 0; margin-bottom: 6px; white-space: nowrap; }
+    #dev.acik .menu { display: block; }
+    #dev .menu button { background: rgba(0, 0, 0, .85); letter-spacing: 0; font-size: 10px; font-weight: 600; padding: 9px 12px; }
+    /*/DEV*/
+    #olcum { position: absolute; bottom: 2px; left: 4px; padding: 2px 5px; border-radius: 4px; background: rgba(0, 0, 0, .38); color: rgba(156, 245, 156, .85); font: 8px/1.15 ui-monospace, Consolas, monospace; white-space: nowrap; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="sahne">
+    <div id="cerceve">
+      <canvas id="oyun" tabindex="-1"></canvas>
+      <div id="yukle"><div id="yuzde" role="status"></div></div>
+      <div id="uyari"></div>
+      <!--DEV--><div id="dev"><button id="dev-etiket" type="button">DEV</button><div class="menu"><button id="dev-sifirla" type="button">İlerlemeyi sıfırla</button></div></div><!--/DEV-->
+    </div>
+  </div>
+  <script>
+    (function () {
+      var canvas = document.getElementById('oyun');
+      var cerceve = document.getElementById('cerceve');
+      canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+      // Akıcılık: oyun her kareyi tuval boyutunda bir HDR dokuya çiziyor; maliyet piksel sayısıyla artar.
+      // 3x ekranlarda 2x'e sınırlamak piksel sayısını yarıdan fazla düşürür, yazılar keskin kalır.
+      var DPR_SINIR = 2;
+      var dpr = Math.min(window.devicePixelRatio || 1, DPR_SINIR);
+
+      function banner(msg, type) {
+        var kutu = document.getElementById('uyari');
+        var d = document.createElement('div');
+        d.textContent = msg;
+        if (type === 'error') d.className = 'hata';
+        kutu.appendChild(d);
+        kutu.style.display = 'block';
+        if (type !== 'error') setTimeout(function () { kutu.removeChild(d); if (!kutu.children.length) kutu.style.display = 'none'; }, 5000);
+      }
+
+      var config = {
+        arguments: [],
+        // Dosya adları ve ?v= (dosyanın içerik özeti) web-yayinla.ps1 tarafından yazılır: yeni yayında eski önbellek karışmaz.
+        dataUrl: 'Build/WebGL-dev.data?v=f3154d770449',
+        frameworkUrl: 'Build/WebGL-dev.framework.js?v=daf638f3a1a4',
+        codeUrl: 'Build/WebGL-dev.wasm?v=54f37f55461d',
+        streamingAssetsUrl: 'StreamingAssets',
+        companyName: 'FENER',
+        productName: 'FENER',
+        productVersion: '1.0',
+        devicePixelRatio: dpr,
+        // Unity varsayılanı yalnızca data'yı önbelleğe alır, wasm'ı (~11 MB) her açılışta yeniden indirir.
+        // Adreslerimizde ?v= dosyanın içerik özeti: içerik değişince adres de değişir, bu yüzden hepsi 'immutable' olabilir.
+        cacheControl: function (url) { return /\?v=[0-9a-f]{12}$/.test(url) ? 'immutable' : 'no-store'; },
+        showBanner: banner
+      };
+
+      // ?fps=1: Unity'nin kare hızı ve kare süresi, yanında tarayıcının ekran yenileme hızı (requestAnimationFrame).
+      // Normal açılışta ne öğe ne döngü kurulur.
+      // web-yayinla.ps1 doldurur.
+      var DEV = true;
+      if (DEV || new URLSearchParams(location.search).get('fps') === '1') {
+        var olcum = document.createElement('div');
+        olcum.id = 'olcum';
+        olcum.textContent = '…';
+        cerceve.appendChild(olcum);
+        var son = 0, sayi = 0, toplam = 0, enKotu = 0;
+        // Tarayıcının kare döngüsü: ekranın bu sayfaya verdiği yenileme hızı. Yük altında düşer; en yükseği de tutulur.
+        var rafSayi = 0, rafTepe = 0, rafBas = performance.now();
+        (function raf() { rafSayi++; requestAnimationFrame(raf); })();
+        // Emscripten her Unity karesinden sonra Module.postMainLoop'u çağırır: tarayıcının değil, oyunun kare sayısı.
+        config.postMainLoop = function () {
+          var t = performance.now();
+          if (son) { var d = t - son; sayi++; toplam += d; if (d > enKotu) enKotu = d; }
+          son = t;
+        };
+        setInterval(function () {
+          var simdi = performance.now(), hz = rafSayi * 1000 / (simdi - rafBas);
+          rafSayi = 0; rafBas = simdi; if (hz > rafTepe) rafTepe = hz;
+          var sonEk = ' ' + hz.toFixed(0) + 'Hz @' + dpr;
+          if (!sayi) { olcum.textContent = '0fps' + sonEk; return; }
+          var ort = toplam / sayi;
+          olcum.textContent = (1000 / ort).toFixed(0) + 'fps ' + ort.toFixed(1) + '/' + enKotu.toFixed(0) + 'ms' + sonEk;
+          sayi = 0; toplam = 0; enKotu = 0;
+        }, 500);
+      }
+
+      // wasm'ı Unity kendi önbelleğinden değil, düz fetch ile alır; tarayıcının HTTP önbelleği büyük dosyayı (~42 MB açık)
+      // tutmayabiliyor. Bu yüzden onu sayfa Cache Storage'da saklar: adres içerik özeti taşır, yeni sürümde eskisi silinir.
+      var kodAdresi = new URL(config.codeUrl, location.href).href;
+      // Depo sayfanın klasörüne göre: aynı sitedeki farklı sayfalar birbirinin kopyasını silmez.
+      var wasmDeposu = 'fener-wasm:' + location.pathname.replace(/[^/]*$/, '');
+      if (window.caches && window.isSecureContext) {
+        caches.delete('fener-wasm').catch(function () {}); // eski, klasöre göre ayrılmamış depo (PR #30)
+        var asilFetch = window.fetch.bind(window);
+        window.fetch = function (girdi, ayar) {
+          var adres = typeof girdi === 'string' ? girdi : (girdi && girdi.url);
+          if (!adres || new URL(adres, location.href).href !== kodAdresi) return asilFetch(girdi, ayar);
+          return caches.open(wasmDeposu).then(function (depo) {
+            return depo.match(kodAdresi).then(function (kayitli) {
+              if (kayitli) return kayitli;
+              return asilFetch(girdi, ayar).then(function (yanit) {
+                if (yanit.ok) {
+                  depo.put(kodAdresi, yanit.clone());
+                  depo.keys().then(function (k) { k.forEach(function (r) { if (r.url !== kodAdresi) depo.delete(r); }); });
+                }
+                return yanit;
+              });
+            });
+          }).catch(function () { return asilFetch(girdi, ayar); });
+        };
+      }
+
+      /*DEV*/
+      // DEV etiketi: tek seçenek, bu linkin kaydını siler. Kayıt dosyası (IndexedDB /idbfs) değişince sayfa yenilenir.
+      function kayitZamanlari() {
+        return new Promise(function (bitti) {
+          var r = indexedDB.open('/idbfs');
+          r.onerror = function () { bitti({}); };
+          r.onsuccess = function () {
+            var db = r.result, z = {};
+            try {
+              var c = db.transaction('FILE_DATA').objectStore('FILE_DATA').openCursor();
+              c.onsuccess = function () {
+                var k = c.result;
+                if (!k) { db.close(); bitti(z); return; }
+                if (/\/PlayerPrefs$/.test(String(k.key))) z[k.key] = +k.value.timestamp;
+                k.continue();
+              };
+              c.onerror = function () { db.close(); bitti(z); };
+            } catch (e) { db.close(); bitti(z); }
+          };
+        });
+      }
+      function devKur(oyun) {
+        var kutu = document.getElementById('dev');
+        document.getElementById('dev-etiket').onclick = function () { kutu.classList.toggle('acik'); };
+        document.getElementById('dev-sifirla').onclick = function () {
+          kayitZamanlari().then(function (once) {
+            oyun.SendMessage('FenerDev', 'ResetProgress');
+            var deneme = 0;
+            (function bekle() {
+              kayitZamanlari().then(function (simdi) {
+                var degisti = Object.keys(simdi).concat(Object.keys(once)).some(function (k) { return simdi[k] !== once[k]; });
+                if (degisti || ++deneme > 25) location.reload(); else setTimeout(bekle, 200);
+              });
+            })();
+          });
+        };
+      }
+      /*/DEV*/
+
+      var yukle = document.getElementById('yukle');
+      var yuzde = document.getElementById('yuzde');
+      var bekle = setTimeout(function () { yuzde.style.opacity = '1'; }, 2000);
+      var s = document.createElement('script');
+      s.src = 'Build/WebGL-dev.loader.js?v=89098118b78a';
+      s.onload = function () {
+        createUnityInstance(canvas, config, function (p) { yuzde.textContent = '%' + Math.min(100, Math.round(p / 0.9 * 100)); })
+          .then(function (oyun) { window.fenerAcilisMs = Math.round(performance.now()); if (DEV) devKur(oyun); clearTimeout(bekle); yukle.style.opacity = '0'; setTimeout(function () { yukle.remove(); }, 400); })
+          .catch(function (m) { clearTimeout(bekle); yuzde.style.opacity = '0'; banner('Oyun açılamadı: ' + m, 'error'); });
+      };
+      s.onerror = function () { banner('Oyun dosyası yüklenemedi.', 'error'); };
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>
